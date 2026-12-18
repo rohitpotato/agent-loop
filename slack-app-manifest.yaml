@@ -1,0 +1,27 @@
+# api.slack.com/apps → Create New App → From a manifest.
+# Then: Basic Information → App-Level Tokens → generate one with
+# connections:write (SLACK_APP_TOKEN), and Install App (SLACK_BOT_TOKEN).
+display_information:
+  name: k8s-triage
+features:
+  bot_user:
+    display_name: k8s-triage
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - chat:write
+      - channels:history
+      - groups:history
+      - im:history
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_mention
+      - message.channels
+      - message.groups
+      - message.im
+  socket_mode_enabled: true
+  org_deploy_enabled: false
+  token_rotation_enabled: false
