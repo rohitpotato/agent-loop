@@ -20,7 +20,7 @@ func (t *turn) callModel() (anthropic.Message, store.Message, error) {
 		MaxTokens: a.m.cfg.MaxTokens,
 		System:    []anthropic.TextBlockParam{{Text: systemPrompt}},
 		Tools:     toolDefs,
-		Messages:  a.history,
+		Messages:  t.history,
 		// Caches the prompt up to the last block, so each step reuses the
 		// previous step's prefix.
 		CacheControl: anthropic.NewCacheControlEphemeralParam(),
@@ -57,7 +57,7 @@ func (t *turn) callModel() (anthropic.Message, store.Message, error) {
 	if resp != nil {
 		row.RequestID = resp.Header.Get("request-id")
 	}
-	a.log.Info("model call", "turn", t.id, "step", t.steps, "stop_reason", msg.StopReason,
+	a.log.Info("model call", "turn", t.rec.ID, "step", t.steps, "stop_reason", msg.StopReason,
 		"request_id", row.RequestID, "input", u.Input, "output", u.Output, "cache_read", u.CacheRead,
 		"ms", row.LatencyMS)
 	return msg, row, nil
