@@ -8,8 +8,8 @@ Design doc: https://claude.ai/artifact/J8MH2trfN4VHnRJ5Q2UFJW
 
 ```
 Slack (Socket Mode, outbound websocket)
-  → slackbot      thread → session (Postgres), dedupe, enqueue
-  → agent         one actor goroutine per session; turns run one at a time
+  → slackbot      thread → session; store the message as a pending turn, then ack
+  → agent         one actor goroutine per active session claims turns in order
       → model     Claude (streamed), whole transcript each call
       → tools     `shell` → sandbox pod's daemon over HTTP
   → slackbot      placeholder message, updated with progress, then the answer
@@ -20,7 +20,7 @@ Slack (Socket Mode, outbound websocket)
 | `cmd/loop` | wires everything together |
 | `cmd/sandboxd` | exec daemon inside each sandbox pod |
 | `internal/slackbot` | Slack in and out |
-| `internal/agent` | sessions (`actor.go`), the turn loop (`turn.go`), model call (`model.go`), tools (`tools.go`) |
+| `internal/agent` | submit and sweep (`manager.go`), sessions (`actor.go`), the turn loop (`turn.go`), model call (`model.go`), tools (`tools.go`) |
 | `internal/sandbox` | create, bootstrap, call and delete sandbox pods |
 | `internal/store` | Postgres; `schema.sql` is applied on start |
 
@@ -35,7 +35,9 @@ Slack (Socket Mode, outbound websocket)
 
 **When capacity is full:** a ResourceQuota allows 4 sandbox pods at once. A fifth create is refused, the tool call returns an error, and the agent reports it in the thread. Nothing waits or retries yet.
 
-**Where queued messages live:** in the session actor's inbox, an in-memory channel (32 deep). A message that arrives during a turn waits there and becomes the next turn. If the loop restarts, queued (not yet started) messages are lost; started turns are in Postgres.
+**Where queued messages live:** in Postgres. The `turns` table is the inbox: each Slack message is stored as a `pending` turn (with its text as step 0 in `messages`) before Slack is acked, and a retried delivery is deduped on the message `ts`. The session's actor claims turns oldest first, one at a time; a message that arrives mid-turn gets a ⏳ reaction and waits. The actor's channel only carries wake-ups.
+
+**Crashes and retries:** every message is saved as it is produced, so a turn resumes from its last saved step. Each claim bumps the turn's `fence`, and every write checks it, so a process that lost the turn can't write. A sweep every 30 s (and once at startup) wakes sessions with open turns; at startup that resumes turns a dead process left `running`. Transient API errors (429, 529, 5xx, dropped connections) are retried with backoff; a turn claimed 3 times fails and says so in the thread.
 
 ## Run locally
 
@@ -64,4 +66,4 @@ Slack app: create it from `slack-app-manifest.yaml`, generate an app-level token
 
 ## Not yet
 
-Warm pool, steering mid-turn, interrupts, OTel/Phoenix, evals, durable inbound queue, multiple replicas. See the design doc's build order.
+Warm pool, interrupts, OTel/Phoenix, evals, leases for multiple replicas. See the design doc's roadmap.

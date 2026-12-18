@@ -11,7 +11,7 @@ import (
 
 // showProgress replaces the placeholder with the commands about to run.
 func (t *turn) showProgress(calls []toolCall) {
-	if t.ref == "" {
+	if t.rec.ReplyRef == "" {
 		return
 	}
 	lines := []string{"_Working… step " + strconv.Itoa(t.steps) + "_"}
@@ -26,7 +26,7 @@ func (t *turn) showProgress(calls []toolCall) {
 		}
 		lines = append(lines, "• `"+strings.ReplaceAll(cmd, "`", "'")+"`")
 	}
-	t.a.m.out.Update(t.ctx, t.a.sess, t.ref, strings.Join(lines, "\n"))
+	t.a.m.out.Update(t.ctx, t.a.sess, t.rec.ReplyRef, strings.Join(lines, "\n"))
 }
 
 // reply replaces the placeholder with the answer, splitting long answers
@@ -38,7 +38,7 @@ func (t *turn) reply(text string) {
 		text = "_(no answer)_"
 	}
 	for i, chunk := range splitMessage(text, 3500) {
-		if i == 0 && t.ref != "" && t.a.m.out.Update(ctx, t.a.sess, t.ref, chunk) == nil {
+		if i == 0 && t.rec.ReplyRef != "" && t.a.m.out.Update(ctx, t.a.sess, t.rec.ReplyRef, chunk) == nil {
 			continue
 		}
 		t.a.m.out.Post(ctx, t.a.sess, chunk)
