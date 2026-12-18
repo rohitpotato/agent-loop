@@ -1,0 +1,106 @@
+# On every push to main: test, build both images, push them to ghcr, then
+# point the k8s-apps manifests at the new tags. Argo CD rolls it out from there.
+# Pull requests only run the tests.
+name: build-deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# One deploy at a time, so two runs never race on the k8s-apps commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: agentloop_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go test -race ./...
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/agentloop_test?sslmode=disable
+
+  images:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        run: echo "tag=main-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: loop image
+        uses: docker/build-push-action@v6
+        with:
+          target: loop
+          push: true
+          tags: ghcr.io/rohitpotato/agent-loop:${{ steps.tag.outputs.tag }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=loop
+          cache-to: type=gha,scope=loop,mode=max
+      - name: sandbox image
+        uses: docker/build-push-action@v6
+        with:
+          target: sandbox
+          push: true
+          tags: ghcr.io/rohitpotato/agent-sandbox:${{ steps.tag.outputs.tag }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=sandbox
+          cache-to: type=gha,scope=sandbox,mode=max
+
+  deploy:
+    needs: images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.K8S_APPS_SSH_KEY }}
+      - name: Bump image tags in k8s-apps
+        env:
+          TAG: ${{ needs.images.outputs.tag }}
+        run: |
+          ssh-keyscan -H github.com >> ~/.ssh/known_hosts
+          git clone --depth 1 git@github.com:rohitpotato/k8s-apps.git
+          cd k8s-apps
+          f=agent-loop/loop.yaml
+          [ -f "$f" ] || { echo "::warning::$f is not in k8s-apps main yet, skipping"; exit 0; }
+          sed -i -E \
+            -e "s#(ghcr.io/rohitpotato/agent-loop):[A-Za-z0-9._-]+#\1:${TAG}#" \
+            -e "s#(ghcr.io/rohitpotato/agent-sandbox):[A-Za-z0-9._-]+#\1:${TAG}#" "$f"
+          git diff --exit-code "$f" && { echo "already at ${TAG}"; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Update image tags for agent-loop to ${TAG}"
+          for _ in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done
+          exit 1

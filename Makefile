@@ -14,8 +14,8 @@ test:
 	$(GO) go test -race ./...
 
 images:
-	docker build --target loop -t ghcr.io/rohitpotato/agent-loop:dev .
-	docker build --target sandbox -t ghcr.io/rohitpotato/agent-sandbox:dev .
+	docker build --target loop -t ghcr.io/rohitpotato/agent-loop:local .
+	docker build --target sandbox -t ghcr.io/rohitpotato/agent-sandbox:local .
 
 # Local Postgres on :5432 (matches .env.example).
 db:
@@ -26,9 +26,9 @@ db:
 # kubectl inside it uses KUBECONFIG_FILE (default: the read-only agent kubeconfig).
 KUBECONFIG_FILE ?= $(HOME)/.kube/agent-read-only.yaml
 sandboxd:
-	docker build --target sandbox -t ghcr.io/rohitpotato/agent-sandbox:dev .
+	docker build --target sandbox -t ghcr.io/rohitpotato/agent-sandbox:local .
 	docker run --rm -p 8080:8080 -e SANDBOXD_DEV_TOKEN=dev-token \
-		-e KUBECONFIG=/kubeconfig -v $(KUBECONFIG_FILE):/kubeconfig:ro ghcr.io/rohitpotato/agent-sandbox:dev
+		-e KUBECONFIG=/kubeconfig -v $(KUBECONFIG_FILE):/kubeconfig:ro ghcr.io/rohitpotato/agent-sandbox:local
 
 # The loop, reading .env.
 run:

@@ -58,8 +58,8 @@ Slack app: create it from `slack-app-manifest.yaml`, generate an app-level token
    CREATE ROLE agentloop LOGIN PASSWORD '...';
    CREATE DATABASE agentloop OWNER agentloop;
    ```
-3. Put the secrets in Vault at `kv/agent-loop` (keys in `deploy/loop.yaml`).
-4. Apply `deploy/` (or copy it into k8s-apps with an Argo Application).
+3. Put the secrets in Vault at `kv/agent-loop` (keys in `agent-loop/loop.yaml` in k8s-apps).
+4. The manifests live in [k8s-apps](https://github.com/rohitpotato/k8s-apps) under `agent-loop/`, synced by the `agent-loop` Argo CD Application.
 5. Label any namespace whose HTTP ports the agent may curl: `kubectl label ns <ns> agent-debuggable=true`.
 
 ## Not yet
