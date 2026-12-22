@@ -1,7 +1,12 @@
 # On every push to main: test, build both images, push them to ghcr, then
 # point the k8s-apps manifests at the new tags. Argo CD rolls it out from there.
 # Pull requests only run the tests.
+#
+# Manual release: Actions > build-deploy > Run workflow, and pick the branch in
+# "Use workflow from" (default main). That branch is tested, built, tagged
+# <branch>-<sha> and deployed the same way.
 name: build-deploy
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('release {0}', github.ref_name) || '' }}
 
 on:
   push:
@@ -9,7 +14,7 @@ on:
   pull_request:
   workflow_dispatch:
 
-# One deploy at a time, so two runs never race on the k8s-apps commit.
+# Runs on the same branch queue up instead of overlapping.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -52,8 +57,15 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      # <branch>-<sha>, e.g. main-713e702 or feat-v1-f7be2cf. The branch is
+      # lowercased and anything outside [a-z0-9.-] becomes "-", a valid
+      # image tag that the deploy step's sed also matches.
       - id: tag
-        run: echo "tag=main-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          slug=$(printf '%s' "$BRANCH" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.-' '-' | cut -c1-60)
+          echo "tag=${slug}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -82,6 +94,11 @@ jobs:
   deploy:
     needs: images
     runs-on: ubuntu-latest
+    # One deploy at a time across all branches, so a manual release and a
+    # merge to main never race on the k8s-apps commit.
+    concurrency:
+      group: deploy-k8s-apps
+      cancel-in-progress: false
     steps:
       - uses: webfactory/ssh-agent@v0.9.0
         with:

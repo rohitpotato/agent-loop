@@ -2,37 +2,37 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"sync"
 	"time"
-
-	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/rohitpotato/agent-loop/internal/sandbox"
 	"github.com/rohitpotato/agent-loop/internal/store"
 )
 
-// actor owns one session: its transcript, its sandbox, and its inbox.
-// Inputs are handled one at a time; a message that arrives during a turn
-// waits in the inbox and becomes the next turn.
-type actor struct {
-	m     *Manager
-	sess  store.Session
-	inbox chan Input
-	log   *slog.Logger
+// maxAttempts is how many times a turn may be claimed. Every claim (a retry,
+// or a resume after a crash or restart) bumps the turn's fence; past this,
+// the turn fails, so one bad input can't crash-loop the loop.
+const maxAttempts = 3
 
-	history []anthropic.MessageParam
-	nextSeq int
-	loaded  bool
+// actor owns one active session: it claims the session's turns from the
+// inbox in order, runs them one at a time, and keeps the session's sandbox
+// between turns. It holds no queue of its own: wake is only a nudge to check
+// Postgres, which is where waiting inputs live.
+type actor struct {
+	m    *Manager
+	sess store.Session
+	wake chan struct{}
+	log  *slog.Logger
 
 	boxMu sync.Mutex // guards box; also makes sandbox creation single-flight
 	box   *sandbox.Box
 }
 
 func newActor(m *Manager, sess store.Session) *actor {
-	return &actor{m: m, sess: sess, inbox: make(chan Input, 32), log: m.log.With("session", sess.ID)}
+	return &actor{m: m, sess: sess, wake: make(chan struct{}, 1), log: m.log.With("session", sess.ID)}
 }
 
 func (a *actor) run(ctx context.Context) {
@@ -40,72 +40,59 @@ func (a *actor) run(ctx context.Context) {
 	idle := time.NewTimer(a.m.cfg.SessionIdle)
 	defer idle.Stop()
 	for {
+		a.drain(ctx)
+		idle.Reset(a.m.cfg.SessionIdle)
 		select {
 		case <-ctx.Done():
 			return
-		case in := <-a.inbox:
-			a.runTurn(ctx, in)
-			idle.Reset(a.m.cfg.SessionIdle)
+		case <-a.wake:
 		case <-idle.C:
 			if a.m.retire(a) {
 				a.log.Info("session idle, releasing sandbox")
 				return
 			}
-			idle.Reset(a.m.cfg.SessionIdle)
 		}
 	}
 }
 
-// load reads the transcript from Postgres the first time the actor runs.
-func (a *actor) load(ctx context.Context) error {
-	if a.loaded {
-		return nil
-	}
-	rows, err := a.m.store.LoadMessages(ctx, a.sess.ID)
-	if err != nil {
-		return err
-	}
-	for _, r := range rows {
-		var p anthropic.MessageParam
-		if err := json.Unmarshal(r.Content, &p); err != nil {
-			return fmt.Errorf("message %d: %w", r.Seq, err)
+// drain runs open turns, oldest first, until none is left. A turn that asks
+// to be retried stays 'running' and is claimed again after a backoff.
+func (a *actor) drain(ctx context.Context) {
+	for ctx.Err() == nil {
+		t, err := a.m.store.ClaimNext(ctx, a.sess.ID)
+		if err != nil {
+			if ctx.Err() == nil {
+				a.log.Error("claim turn", "err", err) // the next wake or sweep tries again
+			}
+			return
 		}
-		a.history = append(a.history, p)
-		a.nextSeq = r.Seq + 1
-	}
-	a.loaded = true
-	return nil
-}
-
-// unansweredToolUses returns tool_use ids in the last message if it is an
-// assistant message: a crash between a tool call and its result leaves
-// these, and the next user message must answer them.
-func (a *actor) unansweredToolUses() []string {
-	if len(a.history) == 0 || a.history[len(a.history)-1].OfAssistant == nil {
-		return nil
-	}
-	var ids []string
-	for _, b := range a.history[len(a.history)-1].OfAssistant.Content {
-		if b.OfToolUse != nil {
-			ids = append(ids, b.OfToolUse.ID)
+		if t == nil {
+			return
+		}
+		if a.runTurn(ctx, t) {
+			if !sleep(ctx, backoff(t.Fence)) {
+				return
+			}
 		}
 	}
-	return ids
 }
 
-// appendMsg persists a message, then adds it to the in-memory history.
-func (a *actor) appendMsg(ctx context.Context, turnID string, p anthropic.MessageParam, row store.Message) error {
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return err
+// backoff grows with the attempt number: 2-4 s, then 4-8 s, ... at most 30 s.
+func backoff(attempt int) time.Duration {
+	base := min(4*time.Second<<max(attempt-1, 0), 30*time.Second)
+	return base/2 + rand.N(base/2+1)
+}
+
+// sleep waits d, or returns false if ctx ends first.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
-	row.SessionID, row.Seq, row.TurnID, row.Content = a.sess.ID, a.nextSeq, turnID, raw
-	if err := a.m.store.AppendMessage(ctx, row); err != nil {
-		return fmt.Errorf("persist message: %w", err)
-	}
-	a.history = append(a.history, p)
-	a.nextSeq++
-	return nil
 }
 
 // sandbox returns the session's sandbox, creating it on first use. Parallel
