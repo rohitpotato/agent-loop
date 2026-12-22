@@ -44,11 +44,6 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
-	if n, err := st.FailRunningTurns(ctx); err != nil {
-		return err
-	} else if n > 0 {
-		log.Warn("marked orphaned turns failed", "count", n)
-	}
 
 	var sb sandbox.Provider
 	switch cfg.SandboxMode {
@@ -69,15 +64,18 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		if err := st.EndAllSandboxes(ctx); err != nil {
-			return err
-		}
 		log.Info("reaped leftover sandboxes", "count", n)
 		sb = k
+	}
+	// Sandbox rows a previous process left live are stale in every mode;
+	// resumed turns need a fresh one.
+	if err := st.EndAllSandboxes(ctx); err != nil {
+		return err
 	}
 
 	client := anthropic.NewClient() // reads ANTHROPIC_API_KEY
 	bot := slackbot.New(cfg.SlackAppToken, cfg.SlackBotToken, st, cfg.Model, log.With("component", "slack"))
+	// The manager's first sweep resumes turns a previous process left open.
 	mgr := agent.NewManager(ctx, cfg, client, st, sb, bot, log.With("component", "agent"))
 	bot.SetSink(mgr)
 

@@ -2,8 +2,13 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
@@ -97,5 +102,66 @@ func TestSplitMessage(t *testing.T) {
 		if !strings.HasPrefix(c, "é") || strings.ContainsRune(c, '�') {
 			t.Errorf("split inside a rune")
 		}
+	}
+}
+
+func TestRetryable(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{&anthropic.Error{StatusCode: 529}, true},
+		{&anthropic.Error{StatusCode: 429}, true},
+		{&anthropic.Error{StatusCode: 500}, true},
+		{&anthropic.Error{StatusCode: 400}, false},
+		{fmt.Errorf("wrapped: %w", &anthropic.Error{StatusCode: 503}), true},
+		{io.ErrUnexpectedEOF, true},
+		{&net.OpError{Op: "dial", Err: errors.New("connection refused")}, true},
+		{errors.New("decode message"), false},
+		{errMaxSteps, false},
+	}
+	for _, c := range cases {
+		if got := retryable(c.err); got != c.want {
+			t.Errorf("retryable(%v) = %v, want %v", c.err, got, c.want)
+		}
+	}
+}
+
+func TestBackoff(t *testing.T) {
+	for attempt, want := range map[int][2]time.Duration{
+		1: {2 * time.Second, 4 * time.Second},
+		2: {4 * time.Second, 8 * time.Second},
+		9: {15 * time.Second, 30 * time.Second},
+	} {
+		for range 50 {
+			if d := backoff(attempt); d < want[0] || d > want[1] {
+				t.Fatalf("backoff(%d) = %v, want within %v", attempt, d, want)
+			}
+		}
+	}
+}
+
+// A resumed turn reads its tool calls and answer back from stored JSON.
+func TestToolUsesAndTextFromStored(t *testing.T) {
+	raw := `{"role":"assistant","content":[{"type":"text","text":"Checking. "},` +
+		`{"type":"tool_use","id":"toolu_1","name":"shell","input":{"command":"kubectl get pods"}},` +
+		`{"type":"text","text":"Done."}]}`
+	var p anthropic.MessageParam
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		t.Fatal(err)
+	}
+	calls := toolUses(p)
+	if len(calls) != 1 || calls[0].ID != "toolu_1" || calls[0].Name != "shell" {
+		t.Fatalf("tool uses: %+v", calls)
+	}
+	var in struct{ Command string }
+	if err := json.Unmarshal(calls[0].Input, &in); err != nil || in.Command != "kubectl get pods" {
+		t.Fatalf("input: %v %s", err, calls[0].Input)
+	}
+	if got := textOf(p); got != "Checking. Done." {
+		t.Fatalf("text: %q", got)
+	}
+	if toolUses(anthropic.NewUserMessage(anthropic.NewTextBlock("hi"))) != nil {
+		t.Fatal("a user message has no tool uses")
 	}
 }
