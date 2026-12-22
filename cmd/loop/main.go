@@ -64,11 +64,13 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		if err := st.EndAllSandboxes(ctx); err != nil {
-			return err
-		}
 		log.Info("reaped leftover sandboxes", "count", n)
 		sb = k
+	}
+	// Sandbox rows a previous process left live are stale in every mode;
+	// resumed turns need a fresh one.
+	if err := st.EndAllSandboxes(ctx); err != nil {
+		return err
 	}
 
 	client := anthropic.NewClient() // reads ANTHROPIC_API_KEY
