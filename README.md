@@ -4,6 +4,8 @@ A read-only Kubernetes triage agent for the k3s lab. You mention it in Slack; it
 
 Design doc: https://claude.ai/artifact/J8MH2trfN4VHnRJ5Q2UFJW
 
+Write-up: [Building a production-ready agent runtime in Go: Architecture](https://rohitpotato.xyz/thoughts/building-a-production-ready-agent-runtime-in-go-architecture) (part 1: the runtime, sandbox and crash recovery)
+
 ## How it works
 
 ```
